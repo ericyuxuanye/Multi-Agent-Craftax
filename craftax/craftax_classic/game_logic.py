@@ -849,10 +849,9 @@ def _set_placed_tiles(tile_map, positions, placed, values):
 
 def _place_blocks(state, action, static_params):
     placing_block_position = state.player_position + DIRECTIONS[state.player_direction]
-    placing_block_in_bounds = in_bounds_vec(state, placing_block_position)
-    placing_block_in_bounds = jnp.logical_and(
-        placing_block_in_bounds,
-        jnp.logical_not(is_in_mob_vec(state, placing_block_position)),
+    target_in_bounds = in_bounds_vec(state, placing_block_position)
+    placing_block_in_bounds = target_in_bounds & ~is_in_mob_vec(
+        state, placing_block_position
     )
 
     # Crafting table
@@ -910,18 +909,22 @@ def _place_blocks(state, action, static_params):
         )
     )
 
+    # Stone and plants check each target against every player before movement.
+    target_occupied = jax.vmap(lambda pos: is_in_mob(state, pos))(
+        placing_block_position
+    )
+    clear_target = target_in_bounds & ~target_occupied
+
     # Stone
     stone_key_down = action == Action.PLACE_STONE.value
-    stone_key_down_in_bounds = jnp.logical_and(stone_key_down, placing_block_in_bounds)
     has_stone = new_inventory.stone > 0
     is_placing_on_valid_block = jnp.logical_or(
         state.map[placing_block_position[:, 0], placing_block_position[:, 1]]
         == BlockType.WATER.value,
         jnp.logical_not(is_in_wall_vec(state, placing_block_position)),
     )
-    is_placing_stone = jnp.logical_and(
-        stone_key_down_in_bounds,
-        jnp.logical_and(is_placing_on_valid_block, has_stone),
+    is_placing_stone = (
+        stone_key_down & clear_target & is_placing_on_valid_block & has_stone
     )
     new_map = _set_placed_tiles(
         new_map,
@@ -940,18 +943,12 @@ def _place_blocks(state, action, static_params):
 
     # Plant
     sapling_key_down = action == Action.PLACE_PLANT.value
-    sapling_key_down_in_bounds = jnp.logical_and(
-        sapling_key_down, placing_block_in_bounds
-    )
     has_sapling = new_inventory.sapling > 0
-    is_placing_sapling = jnp.logical_and(
-        sapling_key_down_in_bounds,
-        jnp.logical_and(
-            new_map[placing_block_position[:, 0], placing_block_position[:, 1]]
-            == BlockType.GRASS.value,
-            has_sapling,
-        ),
+    on_grass = (
+        new_map[placing_block_position[:, 0], placing_block_position[:, 1]]
+        == BlockType.GRASS.value
     )
+    is_placing_sapling = sapling_key_down & clear_target & on_grass & has_sapling
     new_map = _set_placed_tiles(
         new_map,
         placing_block_position,

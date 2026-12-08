@@ -13,7 +13,7 @@ from craftax.craftax_classic.track_creator import (
 from craftax.craftax_classic.world_gen import generate_world
 
 
-class TablePlacementTest(unittest.TestCase):
+class PlacementTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.static_params = StaticEnvParams(
@@ -119,4 +119,67 @@ class TablePlacementTest(unittest.TestCase):
                             self.assertEqual(float(rewards[builder]), float(placed))
                         self.assertEqual(
                             int(tracking.table_map[target]), builder if placed else -1
+                        )
+
+    def test_stone_and_plant_placement_with_another_player_on_target(self):
+        target = (4, 4)
+        state = self.initial_state.replace(
+            inventory=self.initial_state.inventory.replace(
+                stone=jnp.array([1, 0]), sapling=jnp.array([1, 0])
+            )
+        )
+        occupied = state.replace(
+            player_position=state.player_position.at[1].set(jnp.array(target))
+        )
+        dead_player = occupied.replace(
+            player_health=occupied.player_health.at[1].set(0)
+        )
+        scenarios = (
+            ("standing", occupied, Action.NOOP, False),
+            ("leaving", occupied, Action.UP, False),
+            ("empty", state, Action.NOOP, True),
+            ("dead player", dead_player, Action.NOOP, True),
+        )
+        placements = (
+            (Action.PLACE_STONE, BlockType.STONE, "stone"),
+            (Action.PLACE_PLANT, BlockType.PLANT, "sapling"),
+        )
+        for action, tile, material in placements:
+            for scenario, initial, other_action, placed in scenarios:
+                with self.subTest(action=action.name, target=scenario):
+                    actions = jnp.array([action.value, other_action.value])
+                    args = (self.rng, initial, actions, self.params, self.static_params)
+                    standard, reward, *_ = self.step(*args)
+                    tracked, _, tracked_reward = craftax_step_tracked(
+                        *args, initialize_tracked_state(self.static_params)
+                    )
+                    other_position = (
+                        [3, 4]
+                        if other_action == Action.UP
+                        else initial.player_position[1].tolist()
+                    )
+                    for result, rewards in (
+                        (standard, reward),
+                        (tracked, tracked_reward),
+                    ):
+                        self.assertEqual(
+                            int(result.map[target]),
+                            tile.value if placed else BlockType.GRASS.value,
+                        )
+                        self.assertEqual(
+                            result.player_position[1].tolist(), other_position
+                        )
+                        self.assertEqual(
+                            int(getattr(result.inventory, material)[0]), 1 - placed
+                        )
+                        self.assertEqual(
+                            bool(
+                                result.achievements[0, Achievement[action.name].value]
+                            ),
+                            placed,
+                        )
+                        self.assertEqual(float(rewards[0]), float(placed))
+                        self.assertEqual(
+                            int(result.growing_plants_mask.sum()),
+                            int(placed and action == Action.PLACE_PLANT),
                         )
