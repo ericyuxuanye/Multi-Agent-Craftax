@@ -837,6 +837,17 @@ def calculate_light_level(timestep, params):
 
 
 def place_block(state, action, static_params):
+    state, _, _, _ = _place_blocks(state, action, static_params)
+    return state
+
+
+def _set_placed_tiles(tile_map, positions, placed, values):
+    # Drop inactive updates so they cannot overwrite a placement at the same tile.
+    rows = jnp.where(placed, positions[:, 0], tile_map.shape[0])
+    return tile_map.at[rows, positions[:, 1]].set(values, mode="drop")
+
+
+def _place_blocks(state, action, static_params):
     placing_block_position = state.player_position + DIRECTIONS[state.player_direction]
     placing_block_in_bounds = in_bounds_vec(state, placing_block_position)
     placing_block_in_bounds = jnp.logical_and(
@@ -856,14 +867,12 @@ def place_block(state, action, static_params):
             jnp.logical_not(is_in_wall_vec(state, placing_block_position)), has_wood
         ),
     )
-    placed_crafting_table_block = jax.lax.select(
+    new_map = _set_placed_tiles(
+        state.map,
+        placing_block_position,
         is_placing_crafting_table,
-        jnp.full((len(state.player_position),), BlockType.CRAFTING_TABLE.value),
-        state.map[placing_block_position[:, 0], placing_block_position[:, 1]],
+        BlockType.CRAFTING_TABLE.value,
     )
-    new_map = state.map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_crafting_table_block)
     new_inventory = state.inventory.replace(
         wood=state.inventory.wood - 2 * is_placing_crafting_table
     )
@@ -886,14 +895,12 @@ def place_block(state, action, static_params):
             jnp.logical_not(is_in_wall_vec(state, placing_block_position)), has_stone
         ),
     )
-    placed_furnace_block = jax.lax.select(
+    new_map = _set_placed_tiles(
+        new_map,
+        placing_block_position,
         is_placing_furnace,
-        jnp.full((len(state.player_position),), BlockType.FURNACE.value),
-        new_map[placing_block_position[:, 0], placing_block_position[:, 1]],
+        BlockType.FURNACE.value,
     )
-    new_map = new_map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_furnace_block)
     new_inventory = new_inventory.replace(
         stone=new_inventory.stone - 1 * is_placing_furnace
     )
@@ -916,14 +923,12 @@ def place_block(state, action, static_params):
         stone_key_down_in_bounds,
         jnp.logical_and(is_placing_on_valid_block, has_stone),
     )
-    placed_stone_block = jax.lax.select(
+    new_map = _set_placed_tiles(
+        new_map,
+        placing_block_position,
         is_placing_stone,
-        jnp.full((len(state.player_position),), BlockType.STONE.value),
-        new_map[placing_block_position[:, 0], placing_block_position[:, 1]],
+        BlockType.STONE.value,
     )
-    new_map = new_map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_stone_block)
     new_inventory = new_inventory.replace(
         stone=new_inventory.stone - 1 * is_placing_stone
     )
@@ -947,14 +952,12 @@ def place_block(state, action, static_params):
             has_sapling,
         ),
     )
-    placed_sapling_block = jax.lax.select(
+    new_map = _set_placed_tiles(
+        new_map,
+        placing_block_position,
         is_placing_sapling,
-        jnp.full((len(state.player_position),), BlockType.PLANT.value),
-        new_map[placing_block_position[:, 0], placing_block_position[:, 1]],
+        BlockType.PLANT.value,
     )
-    new_map = new_map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_sapling_block)
     new_inventory = new_inventory.replace(
         sapling=new_inventory.sapling - 1 * is_placing_sapling
     )
@@ -971,37 +974,6 @@ def place_block(state, action, static_params):
         state, placing_block_position, is_placing_sapling, static_params
     )
 
-    # Do?
-
-    # action_block = state.player_position + DIRECTIONS[state.player_direction]
-    # action_block_in_bounds = in_bounds(state, action_block)
-    # action_block_in_bounds = jnp.logical_and(
-    #     action_block_in_bounds, jnp.logical_not(is_in_mob(state, action_block))
-    # )
-
-    # new_map = jax.lax.select(action_block_in_bounds, new_map, state.map)
-    # new_inventory = jax.tree_map(
-    #     lambda x, y: jax.lax.select(action_block_in_bounds, x, y),
-    #     new_inventory,
-    #     state.inventory,
-    # )
-    # new_achievements = jax.tree_map(
-    #     lambda x, y: jax.lax.select(action_block_in_bounds, x, y),
-    #     new_achievements,
-    #     state.achievements,
-    # )
-    # new_growing_plants_positions = jax.lax.select(
-    #     action_block_in_bounds,
-    #     new_growing_plants_positions,
-    #     state.growing_plants_positions,
-    # )
-    # new_growing_plants_age = jax.lax.select(
-    #     action_block_in_bounds, new_growing_plants_age, state.growing_plants_age
-    # )
-    # new_growing_plants_mask = jax.lax.select(
-    #     action_block_in_bounds, new_growing_plants_mask, state.growing_plants_mask
-    # )
-
     state = state.replace(
         map=new_map,
         inventory=new_inventory,
@@ -1011,7 +983,7 @@ def place_block(state, action, static_params):
         growing_plants_mask=new_growing_plants_mask,
     )
 
-    return state
+    return state, placing_block_position, is_placing_crafting_table, is_placing_furnace
 
 
 def is_in_mob(state, position):
@@ -2041,82 +2013,38 @@ def cap_inventory(state):
 
 
 def break_ties(rng, state, action):
-    """
-    If two agents want to operate on the same block, we only let one agent do that
-    """
+    """Allow at most one interaction or placement per facing tile."""
     action_pos = state.player_position + DIRECTIONS[state.player_direction]
     player_indices = jnp.arange(len(action))
-    is_transfer = (action >= Action.TRANSFER_WOOD_PICKAXE.value) & (
-        action <= Action.TRANSFER_IRON_SWORD.value
-    )
 
-    # DO
-    def _process(eval_func):
-        """
-        eval_func -- a function that takes in an action, and returns a boolean
-                representing whether the action is of the type that cannot be duplicated
-                by two players
-        """
-
-        def _process_impl(rng_action_visited, i):
-            """
-            Edits the action such that for all actions that operate on the same
-            block as `action[i]`, we randomly choose one, and make the rest NOOP
-
-            Parameters:
-            rng_action_visited -- a tuple of (rng, actions, visited array)
-            """
-            rng, action, visited = rng_action_visited
-
-            is_same = (player_indices >= i) & jnp.all(
-                action_pos == action_pos[i], axis=1
-            )
-            # Transfers resolve separately from actions on the facing block.
-            is_same &= ~is_transfer | (player_indices == i)
-
-            new_action = jax.lax.select(
-                is_same, jnp.full_like(action, Action.NOOP.value), action
-            )
-            rng, _rng = jax.random.split(rng)
-            selected_idx = jax.random.choice(
-                _rng, jnp.arange(len(new_action)), p=is_same
-            )
-            new_action = new_action.at[selected_idx].set(action[selected_idx])
-
-            action = jax.lax.select(
-                ~visited[i] & eval_func(action[i]), new_action, action
-            )
-            return (rng, action, visited), None
-
-        return _process_impl
-
-    # DO
     def _is_do(action):
         return action == Action.DO.value
 
-    # Block Placement
     def _is_placing_block(action):
-        """
-        Checks if action is placing a block
-        """
+        return jnp.any(action[..., None] == PLACEMENT_ACTIONS, axis=-1)
 
-        def _helper(unused, placement_action):
-            return None, action == placement_action
+    def _process(is_action_type):
+        def _process_impl(rng_action, i):
+            rng, action = rng_action
+            same_tile = jnp.all(action_pos == action_pos[i], axis=1)
+            acts_on_tile = _is_do(action) | _is_placing_block(action)
+            contenders = (player_indices >= i) & same_tile & acts_on_tile
+            # Keep the choice well-defined even when this iteration skips the update.
+            contenders |= player_indices == i
 
-        _, is_placing = jax.lax.scan(_helper, None, PLACEMENT_ACTIONS)
-        return is_placing.sum() > 0
+            new_action = jnp.where(contenders, Action.NOOP.value, action)
+            rng, choice_rng = jax.random.split(rng)
+            selected_idx = jax.random.choice(choice_rng, player_indices, p=contenders)
+            new_action = new_action.at[selected_idx].set(action[selected_idx])
+            action = jax.lax.select(is_action_type(action[i]), new_action, action)
+            return (rng, action), None
 
-    rng, _rng = jax.random.split(rng)
-    (rng, action, _), _ = jax.lax.scan(
-        _process(_is_do),
-        (_rng, action, jax.numpy.zeros_like(action, dtype=bool)),
-        jnp.arange(len(action)),
-    )
+        return _process_impl
 
-    (rng, action, _), _ = jax.lax.scan(
-        _process(_is_placing_block),
-        (rng, action, jax.numpy.zeros_like(action, dtype=bool)),
-        jnp.arange(len(action)),
+    _, rng = jax.random.split(rng)
+    (rng, action), _ = jax.lax.scan(_process(_is_do), (rng, action), player_indices)
+    (_, action), _ = jax.lax.scan(
+        _process(_is_placing_block), (rng, action), player_indices
     )
 
     return action

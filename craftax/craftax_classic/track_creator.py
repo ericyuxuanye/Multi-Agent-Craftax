@@ -5,6 +5,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from craftax.craftax_classic.game_logic import *
+from craftax.craftax_classic.game_logic import _place_blocks, _set_placed_tiles
 
 
 @struct.dataclass
@@ -279,170 +280,20 @@ def do_crafting_tracked(state, action, tracked_state: TrackedState):
 
 
 def place_block_tracked(state, action, static_params, tracked_state: TrackedState):
-    placing_block_position = state.player_position + DIRECTIONS[state.player_direction]
-    placing_block_in_bounds = in_bounds_vec(state, placing_block_position)
-    placing_block_in_bounds = jnp.logical_and(
-        placing_block_in_bounds,
-        jnp.logical_not(is_in_mob_vec(state, placing_block_position)),
+    state, positions, placed_table, placed_furnace = _place_blocks(
+        state, action, static_params
     )
-
-    # Crafting table
-    crafting_table_key_down = action == Action.PLACE_TABLE.value
-    crafting_table_key_down_in_bounds = jnp.logical_and(
-        crafting_table_key_down, placing_block_in_bounds
-    )
-    has_wood = state.inventory.wood >= 2
-    is_placing_crafting_table = jnp.logical_and(
-        crafting_table_key_down_in_bounds,
-        jnp.logical_and(
-            jnp.logical_not(is_in_wall_vec(state, placing_block_position)), has_wood
+    players = jnp.arange(static_params.num_players, dtype=tracked_state.table_map.dtype)
+    tracked_state = tracked_state.replace(
+        table_map=_set_placed_tiles(
+            tracked_state.table_map, positions, placed_table, players
+        ),
+        furnace_map=_set_placed_tiles(
+            tracked_state.furnace_map, positions, placed_furnace, players
         ),
     )
-    placed_crafting_table_block = jax.lax.select(
-        is_placing_crafting_table,
-        jnp.full((len(state.player_position),), BlockType.CRAFTING_TABLE.value),
-        state.map[placing_block_position[:, 0], placing_block_position[:, 1]],
-    )
-    new_map = state.map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_crafting_table_block)
-    new_inventory = state.inventory.replace(
-        wood=state.inventory.wood - 2 * is_placing_crafting_table
-    )
-    new_achievements = state.achievements.at[:, Achievement.PLACE_TABLE.value].set(
-        jnp.logical_or(
-            state.achievements[:, Achievement.PLACE_TABLE.value],
-            is_placing_crafting_table,
-        )
-    )
-
-    # Update tracked state. Since we are adding new players, it's basically a noop otherwise
-    new_players_table = jnp.where(
-        is_placing_crafting_table, jnp.arange(static_params.num_players), 0
-    )
-    tracked_state = tracked_state.replace(  # pyright: ignore
-        table_map=tracked_state.table_map.at[
-            placing_block_position[:, 0], placing_block_position[:, 1]
-        ].add(new_players_table)
-    )
-
-    # Furnace
-    furnace_key_down = action == Action.PLACE_FURNACE.value
-    furnace_key_down_in_bounds = jnp.logical_and(
-        furnace_key_down, placing_block_in_bounds
-    )
-    has_stone = new_inventory.stone > 0
-    is_placing_furnace = jnp.logical_and(
-        furnace_key_down_in_bounds,
-        jnp.logical_and(
-            jnp.logical_not(is_in_wall_vec(state, placing_block_position)), has_stone
-        ),
-    )
-    placed_furnace_block = jax.lax.select(
-        is_placing_furnace,
-        jnp.full((len(state.player_position),), BlockType.FURNACE.value),
-        new_map[placing_block_position[:, 0], placing_block_position[:, 1]],
-    )
-    new_map = new_map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_furnace_block)
-    new_inventory = new_inventory.replace(
-        stone=new_inventory.stone - 1 * is_placing_furnace
-    )
-    new_achievements = new_achievements.at[:, Achievement.PLACE_FURNACE.value].set(
-        jnp.logical_or(
-            new_achievements[:, Achievement.PLACE_FURNACE.value], is_placing_furnace
-        )
-    )
-
-    # Update tracked state for furnace
-    new_players_furnace = jnp.where(
-        is_placing_furnace, jnp.arange(static_params.num_players), 0
-    )
-    tracked_state = tracked_state.replace(  # pyright: ignore
-        furnace_map=tracked_state.furnace_map.at[
-            placing_block_position[:, 0], placing_block_position[:, 1]
-        ].add(new_players_furnace)
-    )
-
-    # Stone
-    stone_key_down = action == Action.PLACE_STONE.value
-    stone_key_down_in_bounds = jnp.logical_and(stone_key_down, placing_block_in_bounds)
-    has_stone = new_inventory.stone > 0
-    is_placing_on_valid_block = jnp.logical_or(
-        state.map[placing_block_position[:, 0], placing_block_position[:, 1]]
-        == BlockType.WATER.value,
-        jnp.logical_not(is_in_wall_vec(state, placing_block_position)),
-    )
-    is_placing_stone = jnp.logical_and(
-        stone_key_down_in_bounds,
-        jnp.logical_and(is_placing_on_valid_block, has_stone),
-    )
-    placed_stone_block = jax.lax.select(
-        is_placing_stone,
-        jnp.full((len(state.player_position),), BlockType.STONE.value),
-        new_map[placing_block_position[:, 0], placing_block_position[:, 1]],
-    )
-    new_map = new_map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_stone_block)
-    new_inventory = new_inventory.replace(
-        stone=new_inventory.stone - 1 * is_placing_stone
-    )
-    new_achievements = new_achievements.at[:, Achievement.PLACE_STONE.value].set(
-        jnp.logical_or(
-            new_achievements[:, Achievement.PLACE_STONE.value], is_placing_stone
-        )
-    )
-
-    # Plant
-    sapling_key_down = action == Action.PLACE_PLANT.value
-    sapling_key_down_in_bounds = jnp.logical_and(
-        sapling_key_down, placing_block_in_bounds
-    )
-    has_sapling = new_inventory.sapling > 0
-    is_placing_sapling = jnp.logical_and(
-        sapling_key_down_in_bounds,
-        jnp.logical_and(
-            new_map[placing_block_position[:, 0], placing_block_position[:, 1]]
-            == BlockType.GRASS.value,
-            has_sapling,
-        ),
-    )
-    placed_sapling_block = jax.lax.select(
-        is_placing_sapling,
-        jnp.full((len(state.player_position),), BlockType.PLANT.value),
-        new_map[placing_block_position[:, 0], placing_block_position[:, 1]],
-    )
-    new_map = new_map.at[
-        placing_block_position[:, 0], placing_block_position[:, 1]
-    ].set(placed_sapling_block)
-    new_inventory = new_inventory.replace(
-        sapling=new_inventory.sapling - 1 * is_placing_sapling
-    )
-    new_achievements = new_achievements.at[:, Achievement.PLACE_PLANT.value].set(
-        jnp.logical_or(
-            new_achievements[:, Achievement.PLACE_PLANT.value], is_placing_sapling
-        )
-    )
-    (
-        new_growing_plants_positions,
-        new_growing_plants_age,
-        new_growing_plants_mask,
-    ) = add_new_growing_plant(
-        state, placing_block_position, is_placing_sapling, static_params
-    )
-
-    state = state.replace(
-        map=new_map,
-        inventory=new_inventory,
-        achievements=new_achievements,
-        growing_plants_positions=new_growing_plants_positions,
-        growing_plants_age=new_growing_plants_age,
-        growing_plants_mask=new_growing_plants_mask,
-    )
-
     return state, tracked_state
+
 
 def update_mobs_tracked(rng, state, params, static_params, tracked_state: TrackedState):
     old_crafting_table_map = state.map == BlockType.CRAFTING_TABLE
